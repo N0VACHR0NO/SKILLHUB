@@ -1,0 +1,93 @@
+/**
+ * @fileoverview Firestore Security Rules for the application.
+ *
+ * Core Philosophy:
+ * This ruleset enforces a strict user-ownership model. Users can only
+ * access their own profile data and the projects they own.
+ *
+ * Data Structure:
+ * - User profiles are stored under `/users/{userId}`.
+ * - Projects are stored under `/users/{userId}/projects/{projectId}`.
+ *
+ * Key Security Decisions:
+ * - Users can only create, read, update, and delete their own profiles.
+ * - Users can only create, read, update, and delete their own projects.
+ * - Listing all users is disallowed.
+ *
+ * Denormalization for Authorization:
+ *  - Project documents denormalize the `userId` field to enable direct ownership checks
+ *    without needing to query the parent `/users/{userId}` document.
+ * Structural Segregation:
+ *  - User profiles and projects are segregated into separate collections, facilitating
+ *    secure list operations based on the authenticated user's ID.
+ */
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /**
+     * @description Controls access to user profile documents.
+     * @path /users/{userId}
+     * @allow (create, update) User with ID 'user123' can create/update their profile.
+     *   Request: { auth: { uid: 'user123' }, resource.data: { id: 'user123', name: 'John Doe', collegeName: 'Example College', graduationYear: 2024 } }
+     * @allow (get) User with ID 'user123' can read their profile.
+     *   Request: { auth: { uid: 'user123' } }
+     * @allow (delete) User with ID 'user123' can delete their profile.
+     *   Request: { auth: { uid: 'user123' } }
+     * @deny (create, update) User with ID 'user456' cannot create/update profile for user 'user123'.
+     *   Request: { auth: { uid: 'user456' }, resource.data: { id: 'user123', name: 'John Doe', collegeName: 'Example College', graduationYear: 2024 } }
+     * @deny (get) User with ID 'user456' cannot read profile of user 'user123'.
+     *   Request: { auth: { uid: 'user456' } }
+     * @deny (delete) User with ID 'user456' cannot delete profile of user 'user123'.
+     *   Request: { auth: { uid: 'user456' } }
+     * @principle Enforces document ownership for writes; allows owner-only access for read and delete.
+     */
+    match /users/{userId} {
+      function isOwner(userId) {
+        return request.auth.uid == userId;
+      }
+      function isSignedIn() {
+        return request.auth != null;
+      }
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isSignedIn() && isOwner(userId) && request.resource.data.id == userId;
+      allow update: if isSignedIn() && isOwner(userId) && resource != null && request.resource.data.id == resource.data.id;
+      allow delete: if isSignedIn() && isOwner(userId) && resource != null;
+    }
+
+    /**
+     * @description Controls access to project documents nested under a user.
+     * @path /users/{userId}/projects/{projectId}
+     * @allow (create, update) User 'user123' can create/update project 'project456' under their profile.
+     *   Request: { auth: { uid: 'user123' }, resource.data: { userId: 'user123', id: 'project456', name: 'My Project', description: 'Example', techStack: 'JS' } }
+     * @allow (get) User 'user123' can read project 'project456' under their profile.
+     *   Request: { auth: { uid: 'user123' } }
+     * @allow (delete) User 'user123' can delete project 'project456' under their profile.
+     *   Request: { auth: { uid: 'user123' } }
+     * @deny (create, update) User 'user456' cannot create/update project 'project456' under user 'user123'.
+     *   Request: { auth: { uid: 'user456' }, resource.data: { userId: 'user123', id: 'project456', name: 'My Project', description: 'Example', techStack: 'JS' } }
+     * @deny (get) User 'user456' cannot read project 'project456' under user 'user123'.
+     *   Request: { auth: { uid: 'user456' } }
+     * @deny (delete) User 'user456' cannot delete project 'project456' under user 'user123'.
+     *   Request: { auth: { uid: 'user456' } }
+     * @principle Enforces document ownership for writes; allows owner-only access for reads and deletes.
+     */
+    match /users/{userId}/projects/{projectId} {
+      function isOwner(userId) {
+        return request.auth.uid == userId;
+      }
+      function isExistingOwner(userId) {
+          return isOwner(userId) && resource != null;
+      }
+      function isSignedIn() {
+        return request.auth != null;
+      }
+      allow get: if isOwner(userId);
+      allow list: if isOwner(userId);
+      allow create: if isSignedIn() && isOwner(userId) && request.resource.data.userId == userId;
+      allow update: if isSignedIn() && isExistingOwner(userId) && request.resource.data.userId == resource.data.userId;
+      allow delete: if isSignedIn() && isExistingOwner(userId);
+    }
+  }
+}
